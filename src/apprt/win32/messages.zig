@@ -55,7 +55,11 @@ pub const WM_GHOSTTY_SYNC_OCCLUSION = win32.user32.WM_APP + 17;
 /// across a re-parent), which forwards it to its top-level window
 /// (wparam = surface id); ends the raise gate after a tab switch.
 pub const WM_GHOSTTY_PRESENTED = win32.user32.WM_APP + 18;
-// WM_APP + 19 ... WM_APP + 31 are reserved for later milestones.
+/// Posted by the render thread to the focused surface's own window after a
+/// frame is presented; coalesced via `caret_sync_pending` to sync the hidden
+/// Win32 system caret on the UI thread.
+pub const WM_GHOSTTY_CARET_SYNC = win32.user32.WM_APP + 19;
+// WM_APP + 20 ... WM_APP + 31 are reserved for later milestones.
 
 /// `WM_TIMER` ids, unique per window class (a timer id is only meaningful
 /// to the window that owns the timer).
@@ -233,6 +237,7 @@ test "win32 skeleton: M8 message and timer ids are unique" {
         WM_GHOSTTY_UPDATE_RESULT,
         WM_GHOSTTY_SYNC_OCCLUSION,
         WM_GHOSTTY_PRESENTED,
+        WM_GHOSTTY_CARET_SYNC,
     };
     for (msgs, 0..) |id, i| {
         try std.testing.expect(id <= win32.user32.WM_APP + 31);

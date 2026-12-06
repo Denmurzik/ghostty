@@ -25,6 +25,7 @@ const SearchBar = @import("SearchBar.zig");
 const Tab = @import("Tab.zig");
 const Window = @import("Window.zig");
 const badges_mod = @import("badges.zig");
+const caret = @import("caret.zig");
 const clipboard = @import("clipboard.zig");
 const composition_mod = @import("composition.zig");
 const decor_mod = @import("decor.zig");
@@ -161,7 +162,16 @@ background_painted: bool = false,
 keyboard_state: keyboard.State,
 mouse_state: mouse.State,
 ime_state: ime.State,
+caret_state: caret.State = .{},
 clipboard_state: clipboard.State,
+
+/// Whether this surface currently holds keyboard focus (read lock-free by the
+/// render thread to avoid posting caret syncs for unfocused surfaces).
+has_focus: std.atomic.Value(bool) = .init(false),
+
+/// Coalesces `WM_GHOSTTY_CARET_SYNC` posts from the render thread so at most
+/// one sync message is queued per surface at a time.
+caret_sync_pending: std.atomic.Value(bool) = .init(false),
 
 /// M3 feature state, one field per feature module. The renderer thread reads
 /// `decor_word` through the present target.
@@ -284,6 +294,9 @@ pub fn create(tab: *Tab, opts: CreateOptions) !*Surface {
     if (win32.user32.GetFocus() != hwnd) {
         self.core_surface.focusCallback(false) catch |err|
             log.warn("focus callback failed err={}", .{err});
+    } else {
+        self.has_focus.store(true, .release);
+        caret.sync(self);
     }
 
     hooks_mod.surfaceCreated(self);
@@ -355,6 +368,8 @@ pub fn deinit(self: *Surface) void {
 
     clipboard.cancelPending(self);
     taskbar.surfaceClosed(self.window, self.id);
+    self.has_focus.store(false, .release);
+    caret.destroy(self);
     self.initialized = false;
 
     self.core_surface.deinit();
@@ -595,6 +610,7 @@ pub fn d3d11PresentTarget(self: *Surface) ?renderer.D3D11.PresentTarget {
         .mode = &self.composition.mode,
         .hand_off = composition_mod.handOffFor(self),
         .presented = .{ .ctx = self, .func = presentedNotify },
+        .frame_presented = .{ .ctx = self, .func = framePresentedNotify },
     };
 }
 
@@ -605,6 +621,17 @@ pub fn d3d11PresentTarget(self: *Surface) ?renderer.D3D11.PresentTarget {
 fn presentedNotify(ctx: *anyopaque) void {
     const self: *Surface = @ptrCast(@alignCast(ctx));
     _ = win32.user32.PostMessageW(self.hwnd, messages.WM_GHOSTTY_PRESENTED, self.id, 0);
+}
+
+/// `PresentTarget.frame_presented`: render thread, under the context lock,
+/// post-only. Coalesces a caret-sync wakeup for the focused surface only.
+fn framePresentedNotify(ctx: *anyopaque) void {
+    const self: *Surface = @ptrCast(@alignCast(ctx));
+    if (self.has_focus.load(.acquire) and !self.caret_sync_pending.swap(true, .acq_rel)) {
+        if (win32.user32.PostMessageW(self.hwnd, messages.WM_GHOSTTY_CARET_SYNC, 0, 0) == 0) {
+            self.caret_sync_pending.store(false, .release);
+        }
+    }
 }
 
 /// Put the pane under the container of `to` (another tab, maybe of another
@@ -728,6 +755,7 @@ pub fn applySize(self: *Surface, packed_size: u64) void {
         self.resize.applied = packed_size;
         const grid = self.core_surface.size.grid();
         resize_overlay.notify(self, grid.columns, grid.rows);
+        caret.sync(self);
     } else |err| {
         // `take` already counted this size as applied: forget it, so the
         // next WM_SIZE of the same size tries again.
@@ -784,20 +812,25 @@ pub fn applyDpi(self: *Surface) void {
     if (!self.initialized) return;
     self.core_surface.contentScaleCallback(self.content_scale) catch |err|
         log.warn("content scale callback failed err={}", .{err});
+    caret.sync(self);
 }
 
 fn handleFocus(self: *Surface, focused: bool) void {
+    self.has_focus.store(focused, .release);
     if (focused) {
         self.tab.focused = self;
         self.bell_ringing = false;
         self.window.refreshTitle();
         Chrome.invalidate(self.window);
         hooks_mod.tabLayoutChanged(self.tab);
+    } else {
+        caret.destroy(self);
     }
     hooks_mod.surfaceFocus(self, focused);
     if (!self.initialized) return;
     self.core_surface.focusCallback(focused) catch |err|
         log.warn("focus callback failed err={}", .{err});
+    if (focused) caret.sync(self);
 }
 
 fn wndProc(
@@ -858,6 +891,12 @@ fn wndProc(
             return 0;
         },
 
+        messages.WM_GHOSTTY_CARET_SYNC => {
+            self.caret_sync_pending.store(false, .release);
+            caret.sync(self);
+            return 0;
+        },
+
         // The renderer paints every pixel; erasing would only flicker. Only
         // the first erase fills the window: a new tab is shown before its
         // renderer presented, and an empty flip-model window shows black.
@@ -903,6 +942,7 @@ test {
     _ = @import("w32im_experiment.zig");
     _ = mouse;
     _ = ime;
+    _ = caret;
     _ = clipboard;
     _ = dialogs;
 }

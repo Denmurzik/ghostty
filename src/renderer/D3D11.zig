@@ -116,6 +116,12 @@ pub const PresentTarget = struct {
     /// Null: nobody waits for first presents.
     presented: ?Notify = null,
 
+    /// Called under the context lock, on the render thread or on the UI
+    /// thread, right after every successful present of a rendered frame
+    /// (zero calls while idle). Post-only like `presented`.
+    /// Null: nobody listens for per-frame presents.
+    frame_presented: ?Notify = null,
+
     pub const Notify = struct {
         ctx: *anyopaque,
         func: *const fn (ctx: *anyopaque) void,
@@ -545,6 +551,7 @@ pub fn framePresented(self: *D3D11) void {
     if (self.first_present_pending.swap(false, .acq_rel)) {
         if (self.present_target) |target| if (target.presented) |n| n.func(n.ctx);
     }
+    if (self.present_target) |target| if (target.frame_presented) |n| n.func(n.ctx);
 }
 
 /// Whether the swap chain has not presented since it was shrunk, created or

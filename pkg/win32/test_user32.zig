@@ -315,3 +315,45 @@ test "win32 gdi32: CreateRectRgn roundtrip" {
     const rgn = gdi32.CreateRectRgn(0, 0, 10, 10) orelse return error.CreateRgnFailed;
     try std.testing.expect(gdi32.DeleteObject(@ptrCast(rgn)) != 0);
 }
+
+test "win32 user32: caret bindings and roundtrip" {
+    try std.testing.expectEqual(
+        fn (win32.foundation.HWND, ?win32.foundation.HANDLE, i32, i32) callconv(.winapi) win32.foundation.BOOL,
+        @TypeOf(user32.CreateCaret),
+    );
+    try std.testing.expectEqual(
+        fn () callconv(.winapi) win32.foundation.BOOL,
+        @TypeOf(user32.DestroyCaret),
+    );
+    try std.testing.expectEqual(
+        fn (i32, i32) callconv(.winapi) win32.foundation.BOOL,
+        @TypeOf(user32.SetCaretPos),
+    );
+    try std.testing.expectEqual(
+        fn (*win32.foundation.POINT) callconv(.winapi) win32.foundation.BOOL,
+        @TypeOf(user32.GetCaretPos),
+    );
+
+    const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWin32TestCaret");
+    const instance = kernel32.GetModuleHandleW(null);
+    const class: user32.WNDCLASSEXW = .{
+        .lpfnWndProc = user32.DefWindowProcW,
+        .hInstance = instance,
+        .lpszClassName = class_name,
+    };
+    try std.testing.expect(user32.RegisterClassExW(&class) != 0);
+    defer _ = user32.UnregisterClassW(class_name, instance);
+
+    const hwnd = user32.CreateWindowExW(0, class_name, null, 0, 0, 0, 0, 0, user32.HWND_MESSAGE, null, instance, null) orelse
+        return error.CreateWindowFailed;
+    defer _ = user32.DestroyWindow(hwnd);
+
+    try std.testing.expect(user32.CreateCaret(hwnd, null, 2, 16) != 0);
+    defer _ = user32.DestroyCaret();
+
+    try std.testing.expect(user32.SetCaretPos(12, 34) != 0);
+    var pt: win32.foundation.POINT = .{ .x = 0, .y = 0 };
+    try std.testing.expect(user32.GetCaretPos(&pt) != 0);
+    try std.testing.expectEqual(@as(i32, 12), pt.x);
+    try std.testing.expectEqual(@as(i32, 34), pt.y);
+}
